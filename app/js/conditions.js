@@ -41,11 +41,26 @@ const ICON_CLOUD = { 26: 1, 27: 0.85, 28: 0.85, 29: 0.5, 30: 0.5, 33: 0.2, 34: 0
 const WET = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 35, 37, 38, 39, 40, 41, 42, 43, 45, 46, 47];
 const SNOWY = [5, 7, 13, 14, 15, 16, 41, 42, 43, 46];
 
-/** What the official observation says is falling, as a rain rate (in/h) for drawing, or 0. */
-function obsPrecip(o) {
-  if (!WET.includes(o.icon)) return 0;
-  const p = o.phrase.toLowerCase();
-  return /heavy/.test(p) ? 0.4 : /drizzle|light|flurr/.test(p) ? 0.03 : 0.12;
+/**
+ * What an official observation says: { cloud (0-1 or null), rate (in/h to draw what's falling, 0 when
+ * dry), snow, fog }, or null with no observation or one over two hours old. Reads both sources:
+ * Weather Underground's (an icon code) and weather.gov's (src 'nws', already worked out in nws.js).
+ */
+function report(o) {
+  if (!o || !(Date.now() - o.t < 2 * 36e5)) return null;
+  const p = (o.phrase || '').toLowerCase();
+  const rate = /heavy/.test(p) ? 0.4 : /drizzle|light|flurr/.test(p) ? 0.03 : 0.12;
+  if (o.src === 'nws') return { cloud: o.cloud ?? null, rate: o.wet ? rate : 0, snow: !!o.snow, fog: !!o.fog };
+  return { cloud: ICON_CLOUD[o.icon] ?? null, rate: WET.includes(o.icon) ? rate : 0, snow: SNOWY.includes(o.icon), fog: o.icon === 20 };
+}
+
+// More rain in a day than any real day brings (the US record is about 50 in): the gauge is faulty.
+export const GAUGE_MAX = 30;
+
+/** The hourly forecast's entry for the hour it is now, or null. */
+function hourNow(hours) {
+  const now = Date.now();
+  return hours?.find(h => h.t <= now && now < h.t + 36e5) ?? null;
 }
 
 /** dawn | day | dusk | night for a time, from the station's position; falls back to the clock. */
@@ -91,6 +106,9 @@ function loadYard() {
     try { saved = JSON.parse(localStorage.getItem(YARD_KEY)); } catch { /* storage unavailable */ }
     // (A yard first seen now counts as freshly watered: no dry spell until one has been seen.)
     yard = { snow: 0, t: Date.now(), man: 0, wet: 0, soakAt: Date.now(), brown: 0, ...(saved && typeof saved === 'object' ? saved : {}) };
+    // Snow used to be guessed from the rain gauge, and a faulty gauge could pile it up (and leave
+    // puddles to freeze): start those over once.
+    if (!yard.v) Object.assign(yard, { snow: 0, man: 0, wet: 0, rainAt: 0, v: 2 });
   }
   return yard;
 }
@@ -155,26 +173,40 @@ export function conditions(c, dp, loc, preview = 'live', extra = {}) {
     afternoon: (h => h >= 12 && h < 19)(new Date().getHours()), // the hottest part of the day (heat shimmer)
   };
   // Cloud cover, 0 (clear) to 1 (overcast), from the best source to hand; null when unknown.
-  let cloud = null, fogObs = false;
+  // Whether it's snowing or foggy is for an official observation to say (null: none to hand, so guess):
+  // the station has no sensor for either, and its rain gauge reads snow as nothing, or as melt later.
+  let cloud = null, fogSays = null, snowSays = null;
   if (preview === 'live') {
+    if (k.rainToday > GAUGE_MAX) k.rainRate = k.rainToday = 0; // a faulty gauge: none of its rain is drawn
     // 1. The station's own solar sensor against a clear sky at this sun height: the most local measure.
     const el = loc ? sunElevation(loc.lat, loc.lon, c?.t ?? Date.now()) : -90;
     if (c?.solar != null && el > 12) {
       const s = Math.sin((el * Math.PI) / 180), clear = 1098 * s * Math.exp(-0.057 / s);
       cloud = Math.max(0.05, Math.min(1, (0.85 - c.solar / clear) / 0.6));
     }
-    // 2. The official observation: sky cover when the sun is too low to judge, and drizzle or rain
-    // too light for the station's rain gauge to register.
-    const o = extra.sky;
-    if (o && Date.now() - o.t < 2 * 36e5) {
-      if (cloud == null && ICON_CLOUD[o.icon] != null) cloud = ICON_CLOUD[o.icon];
-      const p = obsPrecip(o);
-      if (p && !k.rainRate) {
-        k.rainRate = p;
-        if (SNOWY.includes(o.icon) && k.temp > 34) k.temp = 34;
+    // 2. The official observation: sky cover when the sun is too low to judge, snow, fog, and drizzle
+    // or rain too light for the station's rain gauge to register.
+    const o = report(extra.sky);
+    if (o) {
+      if (cloud == null && o.cloud != null) cloud = o.cloud;
+      if (o.rate) {
+        // (In snow the gauge reads nothing or melt, so the observation says how hard it's coming down.)
+        if (o.snow || !k.rainRate) k.rainRate = o.rate;
+        cloud = Math.max(cloud ?? 0, 0.9);
+      } else if (k.rainRate && (k.temp <= 34 || (extra.remember && loadYard().snow > 0.05))) {
+        // The gauge alone says something is falling, when it's melt running through it: in the cold, or with snow
+        // lying. (Above that the gauge is the better judge of rain: a shower can miss the observing site.)
+        k.rainRate = 0;
       }
-      if (p) cloud = Math.max(cloud ?? 0, 0.9);
-      fogObs = o.icon === 20;
+      snowSays = o.rate > 0 && o.snow;
+      fogSays = o.fog;
+    } else if (k.rainRate && k.temp <= 34) {
+      // No observation: the gauge is reading in the cold, so go by the forecast for this hour.
+      const h = hourNow(extra.hours);
+      if (h) {
+        snowSays = h.icon === 'snow';
+        if (!snowSays && k.temp <= 32) k.rainRate = 0;
+      }
     }
     // 3. The forecast's cloud cover for this part of the day.
     const f = extra.forecast?.[0]?.cloud;
@@ -201,7 +233,7 @@ export function conditions(c, dp, loc, preview = 'live', extra = {}) {
   }
   k.night = k.phase === 'night';
   k.raining = k.rainRate > 0;
-  k.snowing = k.raining && k.temp <= 34;
+  k.snowing = k.raining && (snowSays ?? k.temp <= 34);
   k.rain = k.raining && !k.snowing;
   k.puddles = k.rainToday >= 0.05 && k.temp > 32;
   k.windy = k.gust >= 15 || k.wind >= 12;
@@ -211,7 +243,7 @@ export function conditions(c, dp, loc, preview = 'live', extra = {}) {
   // Asphalt in full sun runs far hotter than the air; past roughly 125°F it can burn paws.
   k.hotGround = !k.night && (k.temp >= 85 || (k.temp >= 77 && k.uv >= 6));
   k.hot = k.temp >= 85 || k.hotGround;
-  k.fog = fogObs || (k.humidity >= 97 && k.dewpt != null && k.temp - k.dewpt < 2);
+  k.fog = fogSays ?? (k.humidity >= 97 && k.dewpt != null && k.temp - k.dewpt < 2);
   if (cloud != null) {
     k.cloud = k.raining ? Math.max(0.9, cloud) : cloud;
     k.sunny = !k.night && !k.raining && k.cloud < 0.35 && k.uv >= 5;
