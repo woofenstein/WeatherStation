@@ -129,8 +129,8 @@ export async function hours() {
     const day = h >= 7 && h < 18;
     out.push({
       t, temp: sample(t).temp, pop: wet ? 70 : 10,
-      icon: wet ? 'rain' : !day ? 'moon' : p.windBase > 6 ? 'partly' : 'sun',
-      phrase: wet ? 'Rain' : !day ? 'Clear' : p.windBase > 6 ? 'Partly cloudy' : 'Sunny',
+      icon: wet ? (sample(t).temp <= 34 ? 'snow' : 'rain') : !day ? 'moon' : p.windBase > 6 ? 'partly' : 'sun',
+      phrase: wet ? (sample(t).temp <= 34 ? 'Snow' : 'Rain') : !day ? 'Clear' : p.windBase > 6 ? 'Partly cloudy' : 'Sunny',
     });
   }
   return out;

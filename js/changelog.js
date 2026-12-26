@@ -3,6 +3,7 @@
 // Settings shows the newest entry's number as the running version.
 // (There was no version 4.)
 export const CHANGES = [
+  [39, '2026-12-26', 'Snow falls in the backyard only when an official weather report says it is snowing, and fog rolls in only when one reports fog. Before, anything the rain gauge registered in the cold was drawn as snow, so melt or a faulty gauge could bring snow under a clear sky. The reports come from Weather Underground, and from the National Weather Service when that one is missing. A rain total no real day could reach, which means a faulty gauge, no longer brings rain or puddles either: the Rain tile says the reading looks faulty, and that rain is left out of the headline, the totals and the charts. Snow on the lawn, the snowman and frozen puddles start over once with this version.'],
   [38, '2026-11-27', 'The rain chart for today starts at zero at midnight and climbs to today\'s total. Before, it could start high and step down through the day as yesterday\'s rain aged out of a rolling 24 hours.'],
   [37, '2026-11-26', 'The rain total over the past week now counts today\'s rain, and so do the rain bars on the 7-day and 30-day trends.'],
   [36, '2026-11-20', 'The backyard now looks across the river at Pittsburgh: downtown on the far bank, the yellow bridge, lit windows after dark and the Gulf Tower\'s top glowing in the temperature\'s colour. To go back to the hills and the little house, choose Country under Backdrop in Settings.'],

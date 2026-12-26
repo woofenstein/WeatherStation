@@ -4,7 +4,7 @@ import * as demo from './demo.js';
 import * as nws from './nws.js';
 import { lineChart, sparkline } from './charts.js';
 import { sortable, arrange, isDragging } from './reorder.js';
-import { conditions, PREVIEWS } from './conditions.js';
+import { conditions, GAUGE_MAX, PREVIEWS } from './conditions.js';
 import { initSky, setSky } from './sky.js';
 import { initDogs, setDogs } from './dogs.js';
 import { CHANGES } from './changelog.js';
@@ -64,7 +64,7 @@ function updateWorld() {
     settings.loc = { lat: c.lat, lon: c.lon };
     write(SETTINGS_KEY, settings);
   }
-  const k = conditions(c, pressureDelta(), settings.loc, settings.preview, { sky: state.sky, forecast: state.forecast, remember: !isDemo() });
+  const k = conditions(c, pressureDelta(), settings.loc, settings.preview, { sky: state.sky, forecast: state.forecast, hours: state.hours, remember: !isDemo() });
   world = k;
   document.documentElement.dataset.theme = k.night ? 'dark' : 'light';
   document.documentElement.classList.toggle('frost', k.frost);
@@ -143,11 +143,16 @@ function valueAt(key, t) {
   return best;
 }
 
+// A rain total no real day reaches: the gauge is faulty, so its rain is left out everywhere
+// (and conditions.js keeps it out of the sky).
+const gaugeFault = () => state.current?.rain > GAUGE_MAX;
+
 // Readings with rain rewritten as the running total since local midnight. A station's per-reading
 // rain total can be a trailing 24 hours, which keeps yesterday's rain in today's chart until it ages
 // out. So build the day's curve from the rain that fell in each interval (the rate over the gap, or
 // the rise in the reported total if larger) and scale it to end on the live total since midnight.
 function rainToday(pts) {
+  if (gaugeFault()) return pts.map(p => ({ ...p, rain: null }));
   const start = new Date().setHours(0, 0, 0, 0), total = state.current?.rain;
   let sum = 0, prev = null;
   const acc = pts.map(p => {
@@ -188,7 +193,7 @@ function todayHiLo() {
 
 function insight(c, u) {
   const out = [];
-  if (c.rainRate > 0) out.push(`Raining at ${u.fmt('rain', c.rainRate)} per hour.`);
+  if (c.rainRate > 0 && !gaugeFault()) out.push(`Raining at ${u.fmt('rain', c.rainRate)} per hour.`);
   const dp = pressureDelta();
   if (dp != null && dp <= -0.06) out.push('Pressure is falling fast, so unsettled weather is likely.');
   else if (dp != null && dp >= 0.06) out.push('Pressure is rising fast, so clearing is likely.');
@@ -248,9 +253,13 @@ function refresh(full = true) {
         state.hours = await (demoRun ? demo : nws).hours(c.lat, c.lon).catch(() => state.hours);
         state.lastHours = Date.now();
       }
-      // Sky cover and drizzle from the nearest official observation; the station can't see either.
+      // Sky cover, snow, fog and drizzle from the nearest official observation; the station can't see
+      // any of them. Weather Underground's first, and weather.gov's (US only) when that is missing or old.
       if (c?.lat != null && src.sky && Date.now() - state.lastSky > 10 * MIN) {
-        state.sky = await src.sky(cfg, c.lat, c.lon).catch(() => state.sky);
+        const fresh = o => o && Date.now() - o.t < 2 * HOUR;
+        let sky = await src.sky(cfg, c.lat, c.lon).catch(() => null);
+        if (!fresh(sky)) sky = await nws.observation(c.lat, c.lon).catch(() => null) || sky;
+        state.sky = sky || state.sky;
         state.lastSky = Date.now();
       }
       state.error = null;
@@ -364,7 +373,9 @@ function renderNow() {
     }
     tiles.push(tile('pressure', 'Pressure', u.num('pressure', c.pressure), u.label('pressure'), sub, spark('pressure')));
   }
-  if (c.rain != null) {
+  if (gaugeFault()) {
+    tiles.push(tile('rain', 'Rain today', '–', '', 'The gauge reading looks faulty', ''));
+  } else if (c.rain != null) {
     const days = dailyNow().slice(-7);
     const week = days.reduce((a, p) => a + (p.rain || 0), 0);
     const sub = c.rainRate > 0 ? `Falling at ${u.fmt('rain', c.rainRate)} per hour`
@@ -448,8 +459,9 @@ const MIN_SPAN = { temp: 10, humidity: 20, wind: 5, pressure: 0.2, rain: 0.1 };
 // Daily history with today's rain taken from the live reading. Weather Underground's daily history lags:
 // it may have no entry for today yet, or only an early snapshot of it.
 function dailyNow() {
-  const d = state.daily, rain = state.current?.rain;
-  if (rain == null) return d;
+  const d = state.daily.map(p => (p.rain > GAUGE_MAX ? { ...p, rain: null } : p)); // days a faulty gauge spoiled
+  const rain = gaugeFault() ? null : state.current?.rain;
+  if (state.current?.rain == null) return d;
   const now = new Date(), last = d[d.length - 1];
   if (last && new Date(last.t).toDateString() === now.toDateString()) return [...d.slice(0, -1), { ...last, rain }];
   return [...d, { t: new Date(now).setHours(12, 0, 0, 0), rain }];
@@ -494,6 +506,9 @@ function renderTrends() {
   const building = thin && Number.isFinite(firstT)
     ? `<p class="note">History is still building. The first reading arrived ${new Date(firstT).toDateString() === new Date().toDateString() ? `today at ${timeShort(firstT)}` : `on ${dayFmt(firstT)}`}, and the charts fill in as more come through.</p>`
     : '';
+  const faulty = gaugeFault()
+    ? '<p class="note">The rain gauge is reporting more rain than a real day could bring, so today\'s rain is left out.</p>'
+    : '';
 
   const table = r === 'today' || !days.length ? '' : `
     <h2>Daily summary</h2>
@@ -511,7 +526,7 @@ function renderTrends() {
   el.innerHTML = `
     <div class="seg" role="group" aria-label="Time range">${RANGES.map(([id, label]) =>
       `<button type="button" data-range="${id}" aria-pressed="${id === r}">${label}</button>`).join('')}</div>
-    ${building}
+    ${building}${faulty}
     ${specs.length ? '' : `<p class="empty">${state.loading ? 'Loading' : 'No history for this period yet.'}</p>`}
     <div class="charts">${ordered.map(s => `
       <section class="card chart-card" data-id="${s.ch.id}">
